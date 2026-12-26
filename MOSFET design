@@ -1,0 +1,123 @@
+import klayout.db as db
+
+# name: (GDS layer, datatype) -- PLACEHOLDERS
+LAYERS = {
+    "active":  (1, 0),
+    "depl":    (2, 0),   # depletion (threshold-adjust) implant
+    "gate":    (3, 0),
+    "contact": (4, 0),
+    "metal":   (5, 0),
+    "label":   (10, 0),
+}
+
+# um -- PLACEHOLDERS
+CONT = 4        # contact size (square)
+CONT_SP = 4     # contact to contact
+ACT_ENC = 2     # active past contact
+GATE_ENC = 2    # gate pad past contact
+MET_ENC = 2     # metal past contact
+GATE_CONT = 3   # gate edge to source/drain contact
+GATE_EXT = 4    # gate past active (endcap)
+DEPL_ENC = 3    # depletion implant past channel
+MET_SP = 4      # metal to metal
+
+SIZES = [(10, 5), (20, 5), (40, 5), (20, 10), (20, 20)]   # (W, L)
+
+
+def contact_positions(W):
+    """Bottom y of each source/drain contact, centered in the width."""
+    n = int((W - 2 * ACT_ENC + CONT_SP) // (CONT + CONT_SP))
+    used = n * CONT + (n - 1) * CONT_SP
+    y0 = (W - used) / 2
+    return [y0 + i * (CONT + CONT_SP) for i in range(n)]
+
+
+def make_nmos(layout, W, L, mode="enh"):
+    if mode not in ("enh", "dep"):
+        raise ValueError("mode must be 'enh' or 'dep'")
+    if W < CONT + 2 * ACT_ENC:
+        raise ValueError(f"W={W} is too narrow to fit one contact")
+    if L + 2 * (GATE_CONT - MET_ENC) < MET_SP:
+        raise ValueError(f"L={L} puts source and drain metal too close")
+
+    cell = layout.create_cell(f"NMOS_{mode}_W{W}_L{L}".replace(".", "p"))
+
+    def box(name, x1, y1, x2, y2):
+        cell.shapes(layout.layer(*LAYERS[name])).insert(db.DBox(x1, y1, x2, y2))
+
+    # Origin = bottom-left corner of the channel. Channel is (0,0) to (L,W).
+    sd = GATE_CONT + CONT + ACT_ENC              # source/drain length
+    box("active", -sd, 0, L + sd, W)
+
+    # Gate strip, plus a contact pad above the device
+    pad = CONT + 2 * GATE_ENC
+    pad_y, cx = W + GATE_EXT, L / 2
+    box("gate", 0, -GATE_EXT, L, pad_y)
+    half = max(pad, L) / 2
+    box("gate", cx - half, pad_y, cx + half, pad_y + pad)
+
+    # Source (left) and drain (right) contacts and metal
+    ys = contact_positions(W)
+    for x in (-GATE_CONT - CONT, L + GATE_CONT):
+        for y in ys:
+            box("contact", x, y, x + CONT, y + CONT)
+        box("metal", x - MET_ENC, ys[0] - MET_ENC,
+            x + CONT + MET_ENC, ys[-1] + CONT + MET_ENC)
+
+    # Gate contact and metal
+    gx, gy = cx - CONT / 2, pad_y + GATE_ENC
+    box("contact", gx, gy, gx + CONT, gy + CONT)
+    box("metal", gx - MET_ENC, gy - MET_ENC,
+        gx + CONT + MET_ENC, gy + CONT + MET_ENC)
+
+    # The only difference between the two modes
+    if mode == "dep":
+        box("depl", -DEPL_ENC, -DEPL_ENC, L + DEPL_ENC, W + DEPL_ENC)
+
+    text = db.DText(f"{mode} {W}/{L}", db.DTrans(db.DVector(-sd, -GATE_EXT - 8)))
+    cell.shapes(layout.layer(*LAYERS["label"])).insert(text)
+    return cell
+
+
+def check(layout, cell):
+    """Quick rule check. Does not replace the team's real DRC deck."""
+    def reg(name):
+        return db.Region(cell.begin_shapes_rec(layout.layer(*LAYERS[name]))).merged()
+    def u(v):
+        return round(v / layout.dbu)
+    act, gate, cont, met, depl = map(reg, ("active", "gate", "contact", "metal", "depl"))
+    sd_cont, g_cont = cont & act, cont - act
+    channel = act & gate
+    return {
+        "contact spacing": cont.space_check(u(CONT_SP)).count(),
+        "metal spacing": met.space_check(u(MET_SP)).count(),
+        "metal encloses contact": (cont.sized(u(MET_ENC)) - met).count(),
+        "active encloses contact": (sd_cont.sized(u(ACT_ENC)) - act).count(),
+        "gate encloses contact": (g_cont.sized(u(GATE_ENC)) - gate).count(),
+        "gate to s/d contact": (sd_cont.sized(u(GATE_CONT)) & gate).count(),
+        "implant covers channel":
+            (channel.interacting(depl).sized(u(DEPL_ENC)) - depl).count(),
+    }
+
+
+def main():
+    layout = db.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    y = 0
+    for mode in ("enh", "dep"):
+        x = 0
+        for W, L in SIZES:
+            cell = make_nmos(layout, W, L, mode)
+            # DVector matters: DTrans(x, y) with ints is read as (rotation, mirror)
+            top.insert(db.DCellInstArray(cell.cell_index(), db.DTrans(db.DVector(x, y))))
+            bad = {k: v for k, v in check(layout, cell).items() if v}
+            print(f"{cell.name:20s}", "OK" if not bad else f"FAIL {bad}")
+            x += 60
+        y -= 90
+    print("whole chip:", {k: v for k, v in check(layout, top).items() if v} or "OK")
+    layout.write("nmos_array.gds")
+
+
+if __name__ == "__main__":
+    main()
