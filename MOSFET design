@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import klayout.db as db
 
 # name: (GDS layer, datatype) -- PLACEHOLDERS
@@ -20,6 +22,8 @@ GATE_CONT = 3   # gate edge to source/drain contact
 GATE_EXT = 4    # gate past active (endcap)
 DEPL_ENC = 3    # depletion implant past channel
 MET_SP = 4      # metal to metal
+
+OUT = Path("nmos_gds")   # every .gds file is saved in this folder
 
 SIZES = [(10, 5), (20, 5), (40, 5), (20, 10), (20, 20)]   # (W, L)
 
@@ -100,7 +104,18 @@ def check(layout, cell):
     }
 
 
+def save_single(W, L, mode):
+    """Save one transistor by itself in its own GDS file."""
+    single = db.Layout()
+    single.dbu = 0.001
+    cell = make_nmos(single, W, L, mode)
+    path = OUT / f"{cell.name}.gds"
+    single.write(str(path))
+    return path
+
+
 def main():
+    OUT.mkdir(exist_ok=True)
     layout = db.Layout()
     layout.dbu = 0.001
     top = layout.create_cell("TOP")
@@ -113,10 +128,12 @@ def main():
             top.insert(db.DCellInstArray(cell.cell_index(), db.DTrans(db.DVector(x, y))))
             bad = {k: v for k, v in check(layout, cell).items() if v}
             print(f"{cell.name:20s}", "OK" if not bad else f"FAIL {bad}")
+            save_single(W, L, mode)
             x += 60
         y -= 90
     print("whole chip:", {k: v for k, v in check(layout, top).items() if v} or "OK")
-    layout.write("nmos_array.gds")
+    layout.write(str(OUT / "nmos_array.gds"))
+    print(f"saved {2 * len(SIZES)} single transistors + 1 array in {OUT.resolve()}")
 
 
 if __name__ == "__main__":
