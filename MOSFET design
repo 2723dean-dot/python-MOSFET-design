@@ -1,139 +1,418 @@
+"""
+NRF Tapeout #2 — Enhancement & Depletion NMOS Array & Single-Device Generator
+=============================================================================
+Generates (inside nmos_gds/ next to this script):
+  1. Tapeout2_NMOS_Array.gds          (full array with all 8 NRF layers + LABEL)
+  2. Tapeout2_NMOS_<mode>_W<W>_L<L>.gds (individual transistor GDSII files)
+  3. NRF_Tapeout2.lyp                 (KLayout layer colors & stripe patterns)
+
+Process summary (NRF Tapeout #2, p-type bulk Si, metal-gate NMOS):
+  - 100% positive logic ("Draw What You Want"): do not invert liftoff layers
+    or manually combine NPLUS/NWELL masks.
+  - All 8 mandatory NRF layers (1/0 through 8/0) are pre-registered in exact
+    order and saved with write_context_info = True, plus LABEL (10/0).
+  - Source and Drain are separate NPLUS (2/0) regions separated by channel L.
+  - Gate oxide is THINOX (4/0) (~40 nm dry oxide) over the channel.
+  - Gate electrode is M1 (6/0) directly over THINOX, extending onto thick
+    field oxide for the gate pad (no CONT under the gate pad, which would
+    short the gate to the p-type substrate).
+  - Depletion-mode devices add NWELL (3/0) across the channel between Source
+    and Drain NPLUS, kept within [0, W] so the M1 gate fully controls it.
+
+How to run:
+  Option A (Standard Python):
+      pip install klayout
+      python3 "MOSFET design"
+
+  Option B (KLayout built-in batch mode):
+      klayout -b -r "MOSFET design"
+
+  Open in KLayout with colors pre-applied:
+      klayout -l nmos_gds/NRF_Tapeout2.lyp nmos_gds/Tapeout2_NMOS_Array.gds
+"""
+
 from pathlib import Path
 
-import klayout.db as db
+try:
+    import pya as db
+except ImportError:
+    import klayout.db as db
 
-# name: (GDS layer, datatype) -- PLACEHOLDERS
-LAYERS = {
-    "active":  (1, 0),
-    "depl":    (2, 0),   # depletion (threshold-adjust) implant
-    "gate":    (3, 0),
-    "contact": (4, 0),
-    "metal":   (5, 0),
-    "label":   (10, 0),
-}
+# Folder containing this script -> all outputs land in nmos_gds/ next to it
+SCRIPT_DIR = Path(__file__).resolve().parent
+OUT = SCRIPT_DIR / "nmos_gds"
 
-# um -- PLACEHOLDERS
-CONT = 4        # contact size (square)
-CONT_SP = 4     # contact to contact
-ACT_ENC = 2     # active past contact
-GATE_ENC = 2    # gate pad past contact
-MET_ENC = 2     # metal past contact
-GATE_CONT = 3   # gate edge to source/drain contact
-GATE_EXT = 4    # gate past active (endcap)
-DEPL_ENC = 3    # depletion implant past channel
-MET_SP = 4      # metal to metal
+# Mandatory 8-layer NRF Tapeout #2 stack (exact order, 1/0 through 8/0) + LABEL
+LAYER_STACK = [
+    ("SI_ETCH", 1, 0),   # ~200 nm etched silicon trench (alignment markers)
+    ("NPLUS",   2, 0),   # heavily doped n+ phosphorus silicon (S/D)
+    ("NWELL",   3, 0),   # moderately doped n-type silicon (depletion channel)
+    ("THINOX",  4, 0),   # ~40 nm thin dry gate oxide
+    ("CONT",    5, 0),   # oxide opening down to silicon
+    ("M1",      6, 0),   # ~60 nm Metal 1 Aluminum (S/D metal + gate electrode)
+    ("VIA1",    7, 0),   # opening in ~1 um PVD SiO2
+    ("M2",      8, 0),   # ~60 nm Metal 2 Aluminum
+    ("LABEL",  10, 0),   # non-fabricating text labels
+]
+LAYERS = {name: (num, dt) for name, num, dt in LAYER_STACK}
 
-OUT = Path("nmos_gds")   # every .gds file is saved in this folder
+# Design rules in micrometers (um) -- adjust to match cleanroom DRC deck
+CONT = 4.0         # contact opening size (square)
+CONT_SP = 4.0      # contact-to-contact spacing
+NPLUS_ENC = 2.0    # NPLUS enclosure past contact
+MET_ENC = 2.0      # M1 enclosure past contact
+MET_SP = 4.0       # M1-to-M1 spacing
+GATE_OVLP = 2.0    # M1 gate overlap onto S/D NPLUS (non-self-aligned margin)
+THINOX_OVLP = 2.0  # THINOX overlap onto S/D NPLUS in x
+THINOX_EXT = 2.0   # THINOX extension past channel width W in y
+GATE_EXT = 4.0     # M1 gate endcap past channel width W in y
+GATE_PAD = 8.0     # M1 gate contact/probe pad size above channel
+NWELL_OVLP = 2.0   # depletion NWELL overlap into S/D NPLUS in x
 
-SIZES = [(10, 5), (20, 5), (40, 5), (20, 10), (20, 20)]   # (W, L)
+SIZES = [(10, 5), (20, 5), (40, 5), (20, 10), (20, 20)]  # (W, L) in um
+
+# Change "Tapeout2_NMOS_Array" to "<YourName>_NMOS_Array" if desired
+TOP_CELL_NAME = "Tapeout2_NMOS_Array"
+GDS_FILENAME = "Tapeout2_NMOS_Array.gds"
+LYP_FILENAME = "NRF_Tapeout2.lyp"
+
+
+def write_lyp_file(lyp_path):
+    """Writes the NRF Tapeout #2 KLayout .lyp file (8 mandatory layers + LABEL)."""
+    lyp_xml = """<?xml version="1.0" encoding="utf-8"?>
+<layer-properties>
+ <properties>
+  <frame-color>#334155</frame-color>
+  <fill-color>#64748b</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I9</dither-pattern>
+  <line-style/>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>2</width>
+  <marked>false</marked>
+  <xfill>false</xfill>
+  <animation>0</animation>
+  <name>1. SI_ETCH</name>
+  <source>1/0</source>
+ </properties>
+ <properties>
+  <frame-color>#15803d</frame-color>
+  <fill-color>#22c55e</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I5</dither-pattern>
+  <line-style/>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>2</width>
+  <marked>false</marked>
+  <xfill>false</xfill>
+  <animation>0</animation>
+  <name>2. NPLUS</name>
+  <source>2/0</source>
+ </properties>
+ <properties>
+  <frame-color>#b45309</frame-color>
+  <fill-color>#f59e0b</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I9</dither-pattern>
+  <line-style/>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>2</width>
+  <marked>false</marked>
+  <xfill>false</xfill>
+  <animation>0</animation>
+  <name>3. NWELL</name>
+  <source>3/0</source>
+ </properties>
+ <properties>
+  <frame-color>#0f766e</frame-color>
+  <fill-color>#14b8a6</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I4</dither-pattern>
+  <line-style/>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>2</width>
+  <marked>false</marked>
+  <xfill>false</xfill>
+  <animation>0</animation>
+  <name>4. THINOX</name>
+  <source>4/0</source>
+ </properties>
+ <properties>
+  <frame-color>#b91c1c</frame-color>
+  <fill-color>#ef4444</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I2</dither-pattern>
+  <line-style/>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>2</width>
+  <marked>false</marked>
+  <xfill>true</xfill>
+  <animation>0</animation>
+  <name>5. CONT</name>
+  <source>5/0</source>
+ </properties>
+ <properties>
+  <frame-color>#1d4ed8</frame-color>
+  <fill-color>#3b82f6</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I5</dither-pattern>
+  <line-style/>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>2</width>
+  <marked>false</marked>
+  <xfill>false</xfill>
+  <animation>0</animation>
+  <name>6. M1</name>
+  <source>6/0</source>
+ </properties>
+ <properties>
+  <frame-color>#6d28d9</frame-color>
+  <fill-color>#8b5cf6</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I2</dither-pattern>
+  <line-style/>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>2</width>
+  <marked>false</marked>
+  <xfill>true</xfill>
+  <animation>0</animation>
+  <name>7. VIA1</name>
+  <source>7/0</source>
+ </properties>
+ <properties>
+  <frame-color>#c2410c</frame-color>
+  <fill-color>#f97316</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I9</dither-pattern>
+  <line-style/>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>2</width>
+  <marked>false</marked>
+  <xfill>false</xfill>
+  <animation>0</animation>
+  <name>8. M2</name>
+  <source>8/0</source>
+ </properties>
+ <properties>
+  <frame-color>#e2e8f0</frame-color>
+  <fill-color>#f8fafc</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style/>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <marked>false</marked>
+  <xfill>false</xfill>
+  <animation>0</animation>
+  <name>10. LABEL</name>
+  <source>10/0</source>
+ </properties>
+</layer-properties>
+"""
+    Path(lyp_path).write_text(lyp_xml.strip() + "\n", encoding="utf-8")
+    print(f"[OK] Wrote KLayout Layer Properties file: {lyp_path}")
+
+
+def register_nrf_layers(layout):
+    """Pre-registers all 8 mandatory NRF Tapeout #2 layers + LABEL in order."""
+    return {name: layout.layer(num, dt, name) for name, num, dt in LAYER_STACK}
+
+
+def write_gds(layout, path):
+    """Writes GDSII while preserving layer definitions per NRF template."""
+    save_opts = db.SaveLayoutOptions()
+    save_opts.write_context_info = True
+    layout.write(str(path), save_opts)
 
 
 def contact_positions(W):
-    """Bottom y of each source/drain contact, centered in the width."""
-    n = int((W - 2 * ACT_ENC + CONT_SP) // (CONT + CONT_SP))
+    """Bottom y of each source/drain contact, centered in channel width W."""
+    n = int((W - 2 * NPLUS_ENC + CONT_SP) // (CONT + CONT_SP))
     used = n * CONT + (n - 1) * CONT_SP
     y0 = (W - used) / 2
     return [y0 + i * (CONT + CONT_SP) for i in range(n)]
 
 
-def make_nmos(layout, W, L, mode="enh"):
+def make_nmos(layout, layer_ids, W, L, mode="enh"):
     if mode not in ("enh", "dep"):
         raise ValueError("mode must be 'enh' or 'dep'")
-    if W < CONT + 2 * ACT_ENC:
+    if W < CONT + 2 * NPLUS_ENC:
         raise ValueError(f"W={W} is too narrow to fit one contact")
-    if L + 2 * (GATE_CONT - MET_ENC) < MET_SP:
-        raise ValueError(f"L={L} puts source and drain metal too close")
+    if L <= 0:
+        raise ValueError(f"L={L} must be positive")
+    if GATE_EXT < THINOX_EXT:
+        raise ValueError("GATE_EXT must be >= THINOX_EXT so M1 covers THINOX")
 
     cell = layout.create_cell(f"NMOS_{mode}_W{W}_L{L}".replace(".", "p"))
 
     def box(name, x1, y1, x2, y2):
-        cell.shapes(layout.layer(*LAYERS[name])).insert(db.DBox(x1, y1, x2, y2))
+        cell.shapes(layer_ids[name]).insert(db.DBox(x1, y1, x2, y2))
 
-    # Origin = bottom-left corner of the channel. Channel is (0,0) to (L,W).
-    sd = GATE_CONT + CONT + ACT_ENC              # source/drain length
-    box("active", -sd, 0, L + sd, W)
+    # Origin = bottom-left corner of the channel. Channel is (0, 0) to (L, W).
+    # S/D contact gap from channel edge guarantees M1 spacing to the M1 gate.
+    sd_cont_gap = GATE_OVLP + MET_SP + MET_ENC
+    sd = sd_cont_gap + CONT + NPLUS_ENC  # source/drain NPLUS length
 
-    # Gate strip, plus a contact pad above the device
-    pad = CONT + 2 * GATE_ENC
-    pad_y, cx = W + GATE_EXT, L / 2
-    box("gate", 0, -GATE_EXT, L, pad_y)
-    half = max(pad, L) / 2
-    box("gate", cx - half, pad_y, cx + half, pad_y + pad)
+    # Separate Source (left) and Drain (right) heavily doped n+ regions
+    box("NPLUS", -sd, 0.0, 0.0, W)
+    box("NPLUS", L, 0.0, L + sd, W)
 
-    # Source (left) and drain (right) contacts and metal
+    # Thin dry gate oxide (~40 nm) over channel + S/D overlap
+    box("THINOX", -THINOX_OVLP, -THINOX_EXT, L + THINOX_OVLP, W + THINOX_EXT)
+
+    # Source (left) and Drain (right) oxide contacts and M1 pads
     ys = contact_positions(W)
-    for x in (-GATE_CONT - CONT, L + GATE_CONT):
+    for x in (-sd_cont_gap - CONT, L + sd_cont_gap):
         for y in ys:
-            box("contact", x, y, x + CONT, y + CONT)
-        box("metal", x - MET_ENC, ys[0] - MET_ENC,
+            box("CONT", x, y, x + CONT, y + CONT)
+        box("M1", x - MET_ENC, ys[0] - MET_ENC,
             x + CONT + MET_ENC, ys[-1] + CONT + MET_ENC)
 
-    # Gate contact and metal
-    gx, gy = cx - CONT / 2, pad_y + GATE_ENC
-    box("contact", gx, gy, gx + CONT, gy + CONT)
-    box("metal", gx - MET_ENC, gy - MET_ENC,
-        gx + CONT + MET_ENC, gy + CONT + MET_ENC)
+    # M1 gate electrode over THINOX + M1 gate pad on thick field oxide (no CONT!)
+    pad_y = max(W + GATE_EXT, ys[-1] + CONT + MET_ENC + MET_SP)
+    cx = L / 2.0
+    box("M1", -GATE_OVLP, -GATE_EXT, L + GATE_OVLP, pad_y)
+    pad_half = max(GATE_PAD, L + 2 * GATE_OVLP) / 2.0
+    box("M1", cx - pad_half, pad_y, cx + pad_half, pad_y + GATE_PAD)
 
-    # The only difference between the two modes
+    # Depletion-mode: moderately doped n-type (NWELL) channel between S and D.
+    # Kept within y in [0, W] so THINOX + M1 gate fully controls it (no shunt).
     if mode == "dep":
-        box("depl", -DEPL_ENC, -DEPL_ENC, L + DEPL_ENC, W + DEPL_ENC)
+        box("NWELL", -NWELL_OVLP, 0.0, L + NWELL_OVLP, W)
 
-    text = db.DText(f"{mode} {W}/{L}", db.DTrans(db.DVector(-sd, -GATE_EXT - 8)))
-    cell.shapes(layout.layer(*LAYERS["label"])).insert(text)
+    # Text label on LABEL layer (10/0)
+    text = db.DText(f"{mode} {W}/{L}", db.DTrans(db.DVector(-sd, -GATE_EXT - 8.0)))
+    cell.shapes(layer_ids["LABEL"]).insert(text)
     return cell
 
 
-def check(layout, cell):
-    """Quick rule check. Does not replace the team's real DRC deck."""
+def check(layout, cell, layer_ids):
+    """Quick rule check. Does not replace the NRF cleanroom DRC deck."""
     def reg(name):
-        return db.Region(cell.begin_shapes_rec(layout.layer(*LAYERS[name]))).merged()
+        return db.Region(cell.begin_shapes_rec(layer_ids[name])).merged()
+
     def u(v):
         return round(v / layout.dbu)
-    act, gate, cont, met, depl = map(reg, ("active", "gate", "contact", "metal", "depl"))
-    sd_cont, g_cont = cont & act, cont - act
-    channel = act & gate
+
+    nplus = reg("NPLUS")
+    nwell = reg("NWELL")
+    thinox = reg("THINOX")
+    cont = reg("CONT")
+    m1 = reg("M1")
+    dep_channel = nwell - nplus
+
     return {
-        "contact spacing": cont.space_check(u(CONT_SP)).count(),
-        "metal spacing": met.space_check(u(MET_SP)).count(),
-        "metal encloses contact": (cont.sized(u(MET_ENC)) - met).count(),
-        "active encloses contact": (sd_cont.sized(u(ACT_ENC)) - act).count(),
-        "gate encloses contact": (g_cont.sized(u(GATE_ENC)) - gate).count(),
-        "gate to s/d contact": (sd_cont.sized(u(GATE_CONT)) & gate).count(),
-        "implant covers channel":
-            (channel.interacting(depl).sized(u(DEPL_ENC)) - depl).count(),
+        "CONT spacing": cont.space_check(u(CONT_SP)).count(),
+        "M1 spacing": m1.space_check(u(MET_SP)).count(),
+        "M1 encloses CONT": (cont.sized(u(MET_ENC)) - m1).count(),
+        "NPLUS encloses CONT": (cont.sized(u(NPLUS_ENC)) - nplus).count(),
+        "CONT outside NPLUS": (cont - nplus).count(),
+        "CONT overlaps THINOX": (cont & thinox).count(),
+        "M1 covers THINOX": (thinox - m1).count(),
+        "THINOX covers dep NWELL": (dep_channel - thinox).count(),
+        "M1 covers dep NWELL": (dep_channel - m1).count(),
     }
 
 
 def save_single(W, L, mode):
-    """Save one transistor by itself in its own GDS file."""
+    """Save one transistor by itself in its own NRF-compliant GDS file."""
     single = db.Layout()
     single.dbu = 0.001
-    cell = make_nmos(single, W, L, mode)
-    path = OUT / f"{cell.name}.gds"
-    single.write(str(path))
+    layer_ids = register_nrf_layers(single)
+    cell = make_nmos(single, layer_ids, W, L, mode)
+    path = OUT / f"Tapeout2_{cell.name}.gds"
+    write_gds(single, path)
     return path
+
+
+def verify_gds(gds_path):
+    """Reads the GDS back and verifies only expected layers are present."""
+    chk = db.Layout()
+    chk.read(str(gds_path))
+    top_cell = chk.top_cell()
+    found_layers = {}
+    total = 0
+
+    print(f"[CHECK] Top cell: {top_cell.name}   bbox (um): {top_cell.dbbox()}")
+    for li in chk.layer_indexes():
+        info = chk.get_info(li)
+        n = sum(1 for _ in top_cell.begin_shapes_rec(li))
+        total += n
+        found_layers[(info.layer, info.datatype)] = n
+        print(f"        layer {info}: {n} shape(s)")
+
+    expected = {(num, dt): name for name, num, dt in LAYER_STACK}
+    unused = [f"{num}/{dt} ({name})" for (num, dt), name in expected.items()
+              if (num, dt) not in found_layers]
+    extra = sorted(set(found_layers) - set(expected))
+    if unused:
+        print(f"[INFO] Unused NRF layers (empty, shown via {LYP_FILENAME}): {', '.join(unused)}")
+    if extra:
+        print(f"[WARN] Unexpected non-NRF layers present: {extra}")
+    if total == 0:
+        print("[WARN] GDS contains NO shapes!")
 
 
 def main():
     OUT.mkdir(exist_ok=True)
+    write_lyp_file(OUT / LYP_FILENAME)
+
+    # STEP 1: Initialize layout and register all 8 mandatory NRF layers + LABEL
     layout = db.Layout()
-    layout.dbu = 0.001
-    top = layout.create_cell("TOP")
-    y = 0
+    layout.dbu = 0.001  # 1 nm database unit (DBox coordinates in um)
+    top = layout.create_cell(TOP_CELL_NAME)
+    layer_ids = register_nrf_layers(layout)
+
+    # STEP 2: Place enhancement-mode and depletion-mode NMOS test array
+    y = 0.0
     for mode in ("enh", "dep"):
-        x = 0
+        x = 0.0
         for W, L in SIZES:
-            cell = make_nmos(layout, W, L, mode)
+            cell = make_nmos(layout, layer_ids, W, L, mode)
             # DVector matters: DTrans(x, y) with ints is read as (rotation, mirror)
             top.insert(db.DCellInstArray(cell.cell_index(), db.DTrans(db.DVector(x, y))))
-            bad = {k: v for k, v in check(layout, cell).items() if v}
+            bad = {k: v for k, v in check(layout, cell, layer_ids).items() if v}
             print(f"{cell.name:20s}", "OK" if not bad else f"FAIL {bad}")
             save_single(W, L, mode)
-            x += 60
-        y -= 90
-    print("whole chip:", {k: v for k, v in check(layout, top).items() if v} or "OK")
-    layout.write(str(OUT / "nmos_array.gds"))
-    print(f"saved {2 * len(SIZES)} single transistors + 1 array in {OUT.resolve()}")
+            x += 70.0
+        y -= 90.0
+
+    whole_bad = {k: v for k, v in check(layout, top, layer_ids).items() if v}
+    print("whole chip:", whole_bad or "OK")
+
+    # STEP 3: Save array GDSII while preserving layer definitions
+    array_path = OUT / GDS_FILENAME
+    write_gds(layout, array_path)
+    print(f"[OK] Saved {2 * len(SIZES)} single transistors + 1 array in {OUT.resolve()}")
+
+    verify_gds(array_path)
 
 
 if __name__ == "__main__":
