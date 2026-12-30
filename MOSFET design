@@ -245,8 +245,22 @@ def register_nrf_layers(layout):
     return {name: layout.layer(num, dt, name) for name, num, dt in LAYER_STACK}
 
 
-def write_gds(layout, path):
-    """Writes GDSII while preserving layer definitions per NRF template."""
+def write_gds(layout, top_cell, layer_ids, path):
+    """Writes GDSII with all registered layers preserved via zero-area DText."""
+    bbox = top_cell.dbbox()
+    x0 = bbox.left if not bbox.empty() else 0.0
+    y = (bbox.bottom - 10.0) if not bbox.empty() else 0.0
+
+    # Binary GDSII omits empty layers; a zero-area DText keeps the layer record
+    # in the file and displays its name without adding any physical polygons.
+    for name, num, dt in LAYER_STACK:
+        li = layer_ids[name]
+        if not any(True for _ in top_cell.begin_shapes_rec(li)):
+            top_cell.shapes(li).insert(
+                db.DText(f"{num}. {name} ({num}/{dt})", db.DTrans(db.DVector(x0, y)))
+            )
+            y -= 6.0
+
     save_opts = db.SaveLayoutOptions()
     save_opts.write_context_info = True
     layout.write(str(path), save_opts)
@@ -348,7 +362,7 @@ def save_single(W, L, mode):
     layer_ids = register_nrf_layers(single)
     cell = make_nmos(single, layer_ids, W, L, mode)
     path = OUT / f"Tapeout2_{cell.name}.gds"
-    write_gds(single, path)
+    write_gds(single, cell, layer_ids, path)
     return path
 
 
@@ -407,9 +421,9 @@ def main():
     whole_bad = {k: v for k, v in check(layout, top, layer_ids).items() if v}
     print("whole chip:", whole_bad or "OK")
 
-    # STEP 3: Save array GDSII while preserving layer definitions
+    # STEP 3: Save array GDSII while preserving all registered layer records
     array_path = OUT / GDS_FILENAME
-    write_gds(layout, array_path)
+    write_gds(layout, top, layer_ids, array_path)
     print(f"[OK] Saved {2 * len(SIZES)} single transistors + 1 array in {OUT.resolve()}")
 
     verify_gds(array_path)
